@@ -60,10 +60,8 @@ func (s *atrustPwdSession) performAntiMITMRequest(ctx context.Context, ticket st
 		return errors.New("防中间人校验失败，网关响应签名无效")
 	}
 	var re struct {
-		Code json.Number `json:"code"`
-		Data struct {
-			Nonce string `json:"nonce"`
-		} `json:"data"`
+		Code json.Number     `json:"code"`
+		Data json.RawMessage `json:"data"`
 	}
 	if json.Unmarshal(body, &re) != nil {
 		return errors.New("防中间人校验失败，无法解析网关响应")
@@ -72,14 +70,20 @@ func (s *atrustPwdSession) performAntiMITMRequest(ctx context.Context, ticket st
 	if err != nil {
 		return errors.New("防中间人校验失败，网关未返回有效状态码")
 	}
-	// A signed rejection can omit data.nonce. Report it before checking the echo.
+	// A signed rejection may omit data or return a string or array instead of an object.
 	switch code {
 	case 10000004:
 		return errors.New("防中间人校验失败，网关未找到会话（错误码 10000004）")
 	case 10000008:
 		return errors.New("网关拒绝防中间人校验，已中止登录（错误码 10000008）")
 	case 0:
-		if re.Data.Nonce != nonce {
+		var data struct {
+			Nonce string `json:"nonce"`
+		}
+		if json.Unmarshal(re.Data, &data) != nil || data.Nonce == "" {
+			return errors.New("防中间人校验失败，网关未返回有效的 nonce")
+		}
+		if data.Nonce != nonce {
 			return errors.New("防中间人校验失败，网关返回的 nonce 与本次请求不一致")
 		}
 		return nil

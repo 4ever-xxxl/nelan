@@ -22,19 +22,24 @@ func TestAntiMITMFailsClosedOnTamperedOrRejectedResponse(t *testing.T) {
 
 	for _, tc := range []struct {
 		name    string
-		code    any
-		tamper  bool
+		reply   string
 		badSig  bool
 		wantErr string
 	}{
-		{name: "valid", code: 0},
-		{name: "quoted success", code: "0"},
-		{name: "nonce mismatch", code: 0, tamper: true, wantErr: "nonce"},
-		{name: "session not found", code: 10000004, wantErr: "10000004"},
-		{name: "mitm rejection without nonce", code: 10000008, wantErr: "10000008"},
-		{name: "other rejection with matching nonce", code: 12345, wantErr: "12345"},
-		{name: "bad signature", code: 0, badSig: true, wantErr: "签名"},
-		{name: "unverified rejection", code: 10000008, badSig: true, wantErr: "签名"},
+		{name: "valid", reply: `{"code":0,"data":{"nonce":"$nonce"}}`},
+		{name: "quoted success", reply: `{"code":"0","data":{"nonce":"$nonce"}}`},
+		{name: "missing code", reply: `{"data":{"nonce":"$nonce"}}`, wantErr: "状态码"},
+		{name: "null code", reply: `{"code":null,"data":{"nonce":"$nonce"}}`, wantErr: "状态码"},
+		{name: "missing nonce", reply: `{"code":0}`, wantErr: "nonce"},
+		{name: "invalid success data", reply: `{"code":0,"data":[]}`, wantErr: "nonce"},
+		{name: "nonce mismatch", reply: `{"code":0,"data":{"nonce":"TAMPERED"}}`, wantErr: "nonce"},
+		{name: "session not found", reply: `{"code":10000004,"data":{"nonce":"$nonce"}}`, wantErr: "10000004"},
+		{name: "mitm rejection without nonce", reply: `{"code":10000008}`, wantErr: "10000008"},
+		{name: "quoted rejection with string data", reply: `{"code":"10000008","data":""}`, wantErr: "10000008"},
+		{name: "rejection with array data", reply: `{"code":10000004,"data":[]}`, wantErr: "10000004"},
+		{name: "other rejection with matching nonce", reply: `{"code":12345,"data":{"nonce":"$nonce"}}`, wantErr: "12345"},
+		{name: "bad signature", reply: `{"code":0,"data":{"nonce":"$nonce"}}`, badSig: true, wantErr: "签名"},
+		{name: "unverified rejection", reply: `{"code":10000008}`, badSig: true, wantErr: "签名"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,15 +65,7 @@ func TestAntiMITMFailsClosedOnTamperedOrRejectedResponse(t *testing.T) {
 						t.Errorf("read verification request: %v", err)
 						return
 					}
-					mac := hmac.New(sha256.New, signKey)
-					mac.Write([]byte(r.RequestURI))
-					mac.Write(raw)
-					want := strings.ToUpper(hex.EncodeToString(mac.Sum(nil)))
-					for _, header := range []string{"X-Request-Sig", "X-Sdp-Signature"} {
-						if r.Header.Get(header) != want {
-							t.Errorf("missing or incorrect %s on antiMITMRequest", header)
-						}
-					}
+					assertControllerSignature(t, r, signKey, raw)
 					var req struct {
 						Nonce  string `json:"nonce"`
 						Ticket string `json:"ticket"`
@@ -81,16 +78,11 @@ func TestAntiMITMFailsClosedOnTamperedOrRejectedResponse(t *testing.T) {
 					if req.Ticket != `tk-"1` {
 						t.Errorf("ticket = %q, want escaped JSON round-trip", req.Ticket)
 					}
-					nonce := req.Nonce
-					if tc.tamper {
-						nonce = "TAMPERED"
+					if len(req.Nonce) != 64 {
+						t.Errorf("request nonce length = %d, want 64", len(req.Nonce))
 					}
-					reply := map[string]any{"code": tc.code}
-					if tc.code != 10000008 {
-						reply["data"] = map[string]any{"nonce": nonce}
-					}
-					body, _ := json.Marshal(reply)
-					mac.Reset()
+					body := []byte(strings.ReplaceAll(tc.reply, "$nonce", req.Nonce))
+					mac := hmac.New(sha256.New, signKey)
 					mac.Write(body)
 					sig := hex.EncodeToString(mac.Sum(nil))
 					if tc.badSig {
