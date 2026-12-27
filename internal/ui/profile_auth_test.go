@@ -299,7 +299,7 @@ func TestProfileAuthAutoDetectFiltersAndPersistsSource(t *testing.T) {
 	}
 	clickAuthControl(t, tt, "企业账号 · branch")
 	clickAuthControl(t, tt, "保存接入点")
-	waitForAuthText(t, tt, "办公网")
+	waitForAuthText(t, tt, "编辑 办公网")
 	profiles := svc.State().Profiles
 	if len(profiles) != 1 || profiles[0].Domain != "branch" || profiles[0].Method != "auth/psw" {
 		t.Fatalf("wrong source saved: %+v", profiles)
@@ -324,7 +324,7 @@ func TestProfileAuthSavedDetectedDomainReopensAsSelect(t *testing.T) {
 	clickAuthControl(t, tt, "认证域")
 	clickAuthControl(t, tt, "企业账号 · corp")
 	clickAuthControl(t, tt, "保存接入点")
-	waitForAuthText(t, tt, "办公网")
+	waitForAuthText(t, tt, "编辑 办公网")
 	profiles := svc.State().Profiles
 	if len(profiles) != 1 || profiles[0].Domain != "corp" || profiles[0].GatewayAuth == nil {
 		t.Fatalf("saved source or detected options missing: %+v", profiles)
@@ -469,7 +469,7 @@ func TestProfileAuthOfflineManualAndAutomaticDomain(t *testing.T) {
 	clickAuthControl(t, tt, "手动认证域")
 	tt.Type("staff")
 	clickAuthControl(t, tt, "保存接入点")
-	waitForAuthText(t, tt, "办公网")
+	waitForAuthText(t, tt, "编辑 办公网")
 	if got := svc.State().Profiles[0].Domain; got != "staff" {
 		t.Fatalf("manual domain = %q", got)
 	}

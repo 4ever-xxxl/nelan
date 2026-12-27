@@ -10,8 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mythologyli/sing-tun"
-	"github.com/sagernet/sing/common/logger"
+	"github.com/sagernet/sing-tun"
 	"golang.org/x/sys/unix"
 )
 
@@ -89,13 +88,13 @@ func StartUTUN(ctx context.Context, fd int, routes []netip.Prefix, dial Dial) (*
 		unix.Close(fd)
 		return nil, err
 	}
-	device, err := tun.New(tun.Options{
-		Name: name, FileDescriptor: fd, MTU: mtu,
-		Inet4Address: []netip.Prefix{interfacePrefix}, Logger: logger.NOP(),
-	})
+	options := deviceOptions(name)
+	options.FileDescriptor = fd
+	options.EXP_ExternalConfiguration = true // The privileged helper owns configuration.
+	device, err := tun.New(options)
 	if err != nil {
 		unix.Close(fd)
 		return nil, err
 	}
-	return newTunnel(ctx, packetDevice{Tun: device}, name, interfacePrefix, routes, dial)
+	return newTunnel(ctx, newPacketDevice(device), name, interfacePrefix, routes, dial)
 }

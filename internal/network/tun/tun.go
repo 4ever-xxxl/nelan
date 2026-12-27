@@ -14,9 +14,8 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/mythologyli/sing-tun"
+	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/logger"
-	"github.com/sagernet/sing/common/metadata"
 
 	"nelan/internal/network"
 )
@@ -74,20 +73,27 @@ func Start(ctx context.Context, routes []netip.Prefix, dial Dial) (*Tunnel, erro
 		return nil, err
 	}
 	name := tun.CalculateInterfaceName(interfaceName)
-	rawTun, err := tun.New(tun.Options{
-		Name:         name,
-		MTU:          mtu,
-		Inet4Address: []netip.Prefix{interfacePrefix},
-		AutoRoute:    false,
-		Logger:       logger.NOP(),
-	})
+	rawTun, err := tun.New(deviceOptions(name))
 	if err != nil {
 		return nil, wrapCreateError(name, err)
 	}
 	if err := clearInterfaceDNS(ctx, name); err != nil {
 		return nil, errors.Join(err, rawTun.Close())
 	}
-	return newTunnel(ctx, packetDevice{Tun: rawTun}, name, interfacePrefix, routes, dial)
+	return newTunnel(ctx, newPacketDevice(rawTun), name, interfacePrefix, routes, dial)
+}
+
+// tun.New opens the device. Skip tun.Tun.Start since the platform package
+// journals and installs the routes itself.
+func deviceOptions(name string) tun.Options {
+	return tun.Options{
+		Name:         name,
+		MTU:          mtu,
+		Inet4Address: []netip.Prefix{interfacePrefix},
+		AutoRoute:    false,
+		DNSMode:      tun.DNSModeDisabled,
+		Logger:       logger.NOP(),
+	}
 }
 
 func newTunnel(ctx context.Context, device io.ReadWriteCloser, name string, prefix netip.Prefix, routes []netip.Prefix, dial Dial) (*Tunnel, error) {
@@ -182,21 +188,19 @@ func checkRoutes(routes []netip.Prefix) error {
 	return nil
 }
 
-// connHandler adapts the sing-tun handler to Dial. The system stack delivers
-// accepted TCP connections here with the original packet's addresses.
+// connHandler forwards gVisor TCP connections to their original destinations.
 type connHandler struct {
 	routes          []netip.Prefix
 	interfacePrefix netip.Prefix
 	dial            Dial
 }
 
-func (h *connHandler) NewConnection(ctx context.Context, conn net.Conn, metadata metadata.Metadata) error {
+func (h *connHandler) NewConnection(ctx context.Context, conn net.Conn, destination netip.AddrPort) error {
 	defer conn.Close()
-	destination := metadata.Destination
-	if h.interfacePrefix.Contains(destination.Addr) {
+	if h.interfacePrefix.Contains(destination.Addr()) {
 		return fmt.Errorf("tun: destination %s is the tun interface address", destination)
 	}
-	if !h.routed(destination.Addr) {
+	if !h.routed(destination.Addr()) {
 		return fmt.Errorf("tun: destination %s is outside the tun routes", destination)
 	}
 	target, err := h.dial(ctx, "tcp", destination.String())

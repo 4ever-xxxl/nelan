@@ -150,7 +150,7 @@ curl -fsSL https://github.com/Voemp/nelan/releases/latest/download/install.sh | 
 
 ## 从源码构建与验证
 
-本地开发需要 Go 1.27.4 或更高版本。MyGo 工具链通过 `go.mod` 的 `tool` 指令固定版本，不需要额外安装全局命令行工具。
+本地开发需要 Go 1.27.5 或更高版本。MyGo 工具链通过 `go.mod` 的 `tool` 指令固定版本，不需要额外安装全局命令行工具。
 
 ### 运行与构建
 
@@ -171,10 +171,12 @@ go tool mygo build -platform windows/amd64,windows/arm64
 
 ### 测试与静态检查
 
+项目使用 SagerNet 的 `sing-tun`。`zju-connect` 仍通过旧模块路径查询默认网卡，`go.mod` 将该路径映射到 `internal/network/tun/zjucompat`。这个兼容层是独立的 Go 模块，测试时需要显式指定。
+
 提交改动前在仓库根目录运行：
 
 ```sh
-CGO_ENABLED=0 go test -count=1 ./...
+CGO_ENABLED=0 go test -count=1 ./... github.com/mythologyli/sing-tun
 go vet -tags e2e . ./internal/desktop ./internal/ui ./tests/...
 go tool mygo vet .
 go tool mygo vet ./internal/desktop
