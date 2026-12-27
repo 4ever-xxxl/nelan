@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,28 +18,28 @@ func TestAntiMITMFailsClosedOnTamperedOrRejectedResponse(t *testing.T) {
 		exp       = "65537"
 		challenge = "chal456"
 	)
-	signKey := func() []byte {
-		first := sha256.Sum256([]byte(mod + exp + atrustSignatureSalt))
-		second := sha256.Sum256([]byte(strings.ToUpper(hex.EncodeToString(first[:])) + challenge))
-		key := make([]byte, sha256.Size)
-		for i := range key {
-			key[i] = first[i] ^ second[i]
-		}
-		return key
-	}()
+	signKey := deriveTestSignKey(mod, exp, challenge)
 
 	for _, tc := range []struct {
 		name    string
-		code    int
-		tamper  bool
+		reply   string
 		badSig  bool
-		wantErr bool
+		wantErr string
 	}{
-		{name: "valid", code: 0, wantErr: false},
-		{name: "nonce mismatch", code: 0, tamper: true, wantErr: true},
-		{name: "session not found", code: 10000004, wantErr: true},
-		{name: "mitm detected", code: 10000008, wantErr: true},
-		{name: "bad signature", code: 0, badSig: true, wantErr: true},
+		{name: "valid", reply: `{"code":0,"data":{"nonce":"$nonce"}}`},
+		{name: "quoted success", reply: `{"code":"0","data":{"nonce":"$nonce"}}`},
+		{name: "missing code", reply: `{"data":{"nonce":"$nonce"}}`, wantErr: "状态码"},
+		{name: "null code", reply: `{"code":null,"data":{"nonce":"$nonce"}}`, wantErr: "状态码"},
+		{name: "missing nonce", reply: `{"code":0}`, wantErr: "nonce"},
+		{name: "invalid success data", reply: `{"code":0,"data":[]}`, wantErr: "nonce"},
+		{name: "nonce mismatch", reply: `{"code":0,"data":{"nonce":"TAMPERED"}}`, wantErr: "nonce"},
+		{name: "session not found", reply: `{"code":10000004,"data":{"nonce":"$nonce"}}`, wantErr: "10000004"},
+		{name: "mitm rejection without nonce", reply: `{"code":10000008}`, wantErr: "10000008"},
+		{name: "quoted rejection with string data", reply: `{"code":"10000008","data":""}`, wantErr: "10000008"},
+		{name: "rejection with array data", reply: `{"code":10000004,"data":[]}`, wantErr: "10000004"},
+		{name: "other rejection with matching nonce", reply: `{"code":12345,"data":{"nonce":"$nonce"}}`, wantErr: "12345"},
+		{name: "bad signature", reply: `{"code":0,"data":{"nonce":"$nonce"}}`, badSig: true, wantErr: "签名"},
+		{name: "unverified rejection", reply: `{"code":10000008}`, badSig: true, wantErr: "签名"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,11 +60,17 @@ func TestAntiMITMFailsClosedOnTamperedOrRejectedResponse(t *testing.T) {
 						},
 					})
 				case "/controller/v1/public/antiMITMRequest":
+					raw, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Errorf("read verification request: %v", err)
+						return
+					}
+					assertControllerSignature(t, r, signKey, raw)
 					var req struct {
 						Nonce  string `json:"nonce"`
 						Ticket string `json:"ticket"`
 					}
-					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					if err := json.Unmarshal(raw, &req); err != nil {
 						t.Errorf("invalid JSON payload: %v", err)
 						http.Error(w, "bad json", http.StatusBadRequest)
 						return
@@ -71,14 +78,10 @@ func TestAntiMITMFailsClosedOnTamperedOrRejectedResponse(t *testing.T) {
 					if req.Ticket != `tk-"1` {
 						t.Errorf("ticket = %q, want escaped JSON round-trip", req.Ticket)
 					}
-					nonce := req.Nonce
-					if tc.tamper {
-						nonce = "TAMPERED"
+					if len(req.Nonce) != 64 {
+						t.Errorf("request nonce length = %d, want 64", len(req.Nonce))
 					}
-					body, _ := json.Marshal(map[string]any{
-						"code": tc.code,
-						"data": map[string]any{"nonce": nonce},
-					})
+					body := []byte(strings.ReplaceAll(tc.reply, "$nonce", req.Nonce))
 					mac := hmac.New(sha256.New, signKey)
 					mac.Write(body)
 					sig := hex.EncodeToString(mac.Sum(nil))
@@ -95,8 +98,12 @@ func TestAntiMITMFailsClosedOnTamperedOrRejectedResponse(t *testing.T) {
 
 			sess := newATrustPwdSession(strings.TrimPrefix(srv.URL, "https://"), nil, nil)
 			_, err := sess.authConfig(t.Context())
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("authConfig err = %v, wantErr=%v", err, tc.wantErr)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("authConfig err = %v, want %q", err, tc.wantErr)
 			}
 		})
 	}

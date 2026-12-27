@@ -2,10 +2,12 @@ package vpn
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +22,8 @@ import (
 )
 
 func TestAuthenticateATrustReportsVirtualNetworkDomainEnv(t *testing.T) {
+	const ticket = "tk+1/&="
+	signKey := deriveTestSignKey("", "", "")
 	key, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
 		t.Fatal(err)
@@ -55,14 +59,12 @@ func TestAuthenticateATrustReportsVirtualNetworkDomainEnv(t *testing.T) {
 			if got := decryptATrustPwd(t, key, body.Password); got != "oldpass_rand-1" {
 				t.Errorf("password plaintext = %q", got)
 			}
-			fmt.Fprint(w, `{"code":0,"data":{"ticket":"tk-1","antiReplayRand":"rand-2","nextService":"auth/authCheck"}}`)
+			fmt.Fprintf(w, `{"code":0,"data":{"ticket":%q,"antiReplayRand":"rand-2","nextService":"auth/authCheck"}}`, ticket)
 		case "/controller/v1/public/endpointStrategy":
-			if r.URL.Query().Get("ticket") != "tk-1" || r.URL.Query().Get("timing") != "pre-login" {
+			if r.URL.Query().Get("ticket") != ticket || r.URL.Query().Get("timing") != "pre-login" {
 				t.Errorf("endpointStrategy query = %s", r.URL.RawQuery)
 			}
-			if r.Header.Get("x-sdp-signature") == "" || r.Header.Get("X-Request-Sig") == "" {
-				t.Errorf("endpointStrategy signature headers missing")
-			}
+			assertControllerSignature(t, r, signKey, nil)
 			fmt.Fprint(w, `{"code":0,"data":{"env":[]}}`)
 		case "/controller/v1/public/reportEnv":
 			reportSeen = true
@@ -80,7 +82,7 @@ func TestAuthenticateATrustReportsVirtualNetworkDomainEnv(t *testing.T) {
 			if err := json.Unmarshal(raw, &payload); err != nil {
 				t.Fatalf("decode reportEnv: %v", err)
 			}
-			if payload.Ticket != "tk-1" || payload.DeviceID != "dev-keep" || payload.Timing != "pre-login" {
+			if payload.Ticket != ticket || payload.DeviceID != "dev-keep" || payload.Timing != "pre-login" {
 				t.Errorf("reportEnv envelope = %+v", payload)
 			}
 			if payload.Env["endpoint.uem_client.version"] != atrustUEMClientVersion {
@@ -101,10 +103,7 @@ func TestAuthenticateATrustReportsVirtualNetworkDomainEnv(t *testing.T) {
 					t.Errorf("endpoint.uem_client.version reported as failed: %v", payload.Failure)
 				}
 			}
-			wantSig := atrustHMAC(deriveTestSignKey("", "", ""), append([]byte(r.URL.RequestURI()), raw...))
-			if r.Header.Get("X-Request-Sig") != wantSig || r.Header.Get("x-sdp-signature") != wantSig {
-				t.Errorf("reportEnv signatures = (%q, %q), want %q", r.Header.Get("X-Request-Sig"), r.Header.Get("x-sdp-signature"), wantSig)
-			}
+			assertControllerSignature(t, r, signKey, raw)
 			fmt.Fprint(w, `{"code":0}`)
 		case "/passport/v1/auth/authCheck":
 			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "sess-1", Path: "/"})
@@ -482,6 +481,19 @@ func TestATrustClientResourceUsesBoundedEndpointLimit(t *testing.T) {
 	bodySize.Store(atrustMaxResponseBytes)
 	if _, err := sess.getJSON(ctx, "/passport/v1/public/authConfig", nil, "authConfig"); err == nil || !strings.Contains(err.Error(), "响应过大") {
 		t.Fatalf("authConfig above default limit error = %v", err)
+	}
+}
+
+func assertControllerSignature(t *testing.T, r *http.Request, signKey, body []byte) {
+	t.Helper()
+	mac := hmac.New(sha256.New, signKey)
+	mac.Write([]byte(r.RequestURI))
+	mac.Write(body)
+	want := strings.ToUpper(hex.EncodeToString(mac.Sum(nil)))
+	for _, header := range []string{"X-Request-Sig", "X-Sdp-Signature"} {
+		if r.Header.Get(header) != want {
+			t.Errorf("missing or incorrect %s on %s", header, r.URL.Path)
+		}
 	}
 }
 
