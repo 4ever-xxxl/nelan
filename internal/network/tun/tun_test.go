@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sagernet/sing/common/metadata"
+	singtun "github.com/sagernet/sing-tun"
 )
 
 func TestCheckRoutes(t *testing.T) {
@@ -162,8 +162,14 @@ func echoPipe(t *testing.T) net.Conn {
 	return a
 }
 
-func metadataFor(addr netip.Addr, port uint16) metadata.Metadata {
-	return metadata.Metadata{Destination: metadata.SocksaddrFromNetIP(netip.AddrPortFrom(addr, port))}
+func TestDeviceOptionsLeaveRoutesAndDNSToPlatform(t *testing.T) {
+	options := deviceOptions("nelan0")
+	if options.Name != "nelan0" || options.MTU != 1400 || len(options.Inet4Address) != 1 || options.Inet4Address[0].String() != "198.18.0.1/30" {
+		t.Fatalf("unexpected interface configuration: %+v", options)
+	}
+	if options.AutoRoute || options.DNSModeOrDefault() != singtun.DNSModeDisabled {
+		t.Fatal("sing-tun must leave routes and DNS to nelan")
+	}
 }
 
 func TestConnHandlerDialsDestination(t *testing.T) {
@@ -189,7 +195,7 @@ func TestConnHandlerDialsDestination(t *testing.T) {
 
 	errc := make(chan error, 1)
 	go func() {
-		errc <- h.NewConnection(ctx, client, metadataFor(netip.MustParseAddr("10.1.2.3"), 443))
+		errc <- h.NewConnection(ctx, client, netip.MustParseAddrPort("10.1.2.3:443"))
 	}()
 
 	if _, err := server.Write([]byte("ping")); err != nil {
@@ -224,7 +230,7 @@ func TestConnHandlerRejectsOutsideRoute(t *testing.T) {
 	defer client.Close()
 	defer server.Close()
 
-	err := h.NewConnection(context.Background(), client, metadataFor(netip.MustParseAddr("10.9.9.9"), 80))
+	err := h.NewConnection(context.Background(), client, netip.MustParseAddrPort("10.9.9.9:80"))
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -250,7 +256,7 @@ func TestConnHandlerRejectsInterfaceAddress(t *testing.T) {
 
 	// The route covers the tun subnet, but the interface's own address must
 	// never be dialed.
-	err := h.NewConnection(context.Background(), client, metadataFor(netip.MustParseAddr("198.18.0.2"), 53))
+	err := h.NewConnection(context.Background(), client, netip.MustParseAddrPort("198.18.0.2:53"))
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -275,7 +281,7 @@ func TestConnHandlerCancelClosesConnection(t *testing.T) {
 
 	errc := make(chan error, 1)
 	go func() {
-		errc <- h.NewConnection(ctx, client, metadataFor(netip.MustParseAddr("10.1.2.3"), 443))
+		errc <- h.NewConnection(ctx, client, netip.MustParseAddrPort("10.1.2.3:443"))
 	}()
 	cancel()
 	select {

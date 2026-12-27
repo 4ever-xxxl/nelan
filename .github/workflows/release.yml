@@ -46,7 +46,7 @@ jobs:
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ steps.resolve.outputs.tag }}
 
@@ -92,19 +92,19 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.draft-release.outputs.tag }}
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
       - name: Run unit tests
         shell: bash
-        run: CGO_ENABLED=0 go test -count=1 ./...
+        run: CGO_ENABLED=0 go test -count=1 ./... github.com/mythologyli/sing-tun
 
       - name: Run Go & MyGo vet
         shell: bash
@@ -127,12 +127,12 @@ jobs:
           - { name: Windows, os: ubuntu-latest, platform: "windows/amd64,windows/arm64" }
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.draft-release.outputs.tag }}
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -141,7 +141,7 @@ jobs:
         if: matrix.name == 'macOS'
         shell: bash
         run: |
-          CGO_ENABLED=0 go test -count=1 ./...
+          CGO_ENABLED=0 go test -count=1 ./... github.com/mythologyli/sing-tun
           go vet -tags e2e . ./internal/desktop ./internal/ui ./tests/...
           go tool mygo vet .
           go tool mygo vet ./internal/desktop

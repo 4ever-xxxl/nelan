@@ -12,8 +12,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// sing-tun sets a DNS server on its adapter during creation. Clear it before
-// installing routes because this data plane has no DNS listener at that address.
+// Clear any residual adapter DNS before installing routes. The TUN data plane
+// has no DNS listener, including when Windows reuses an existing adapter.
 func clearInterfaceDNS(ctx context.Context, name string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

@@ -4,8 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
-	"runtime"
+	"net/netip"
 	"sync"
 
 	"github.com/metacubex/gvisor/pkg/buffer"
@@ -17,11 +16,24 @@ import (
 	"github.com/metacubex/gvisor/pkg/tcpip/stack"
 	"github.com/metacubex/gvisor/pkg/tcpip/transport/tcp"
 	"github.com/metacubex/gvisor/pkg/waiter"
-	"github.com/mythologyli/sing-tun"
-	"github.com/sagernet/sing/common/metadata"
+	"github.com/sagernet/sing-tun"
 )
 
-type packetDevice struct{ tun.Tun }
+type packetDevice struct {
+	tun.Tun
+	// sing-tun exposes raw utun frames on macOS. Only the packet stack's
+	// single writer appends to this IPv4 header and reuses its capacity.
+	header []byte
+}
+
+func newPacketDevice(device tun.Tun) packetDevice {
+	d := packetDevice{Tun: device}
+	if tun.PacketOffset > 0 {
+		d.header = make([]byte, tun.PacketOffset, tun.PacketOffset+mtu)
+		tun.PacketFillHeader(d.header, header.IPv4Version)
+	}
+	return d
+}
 
 func (d packetDevice) Read(p []byte) (int, error) {
 	if windows, ok := d.Tun.(interface{ ReadFunc(func([]byte)) error }); ok {
@@ -32,10 +44,21 @@ func (d packetDevice) Read(p []byte) (int, error) {
 		return n, err
 	}
 	n, err := d.Tun.Read(p)
-	if runtime.GOOS == "darwin" && n >= 4 {
-		n = copy(p, p[4:n])
+	if offset := len(d.header); offset > 0 {
+		if n <= offset {
+			return 0, err
+		}
+		n = copy(p, p[offset:n])
 	}
 	return n, err
+}
+
+func (d packetDevice) Write(p []byte) (int, error) {
+	if len(d.header) == 0 {
+		return d.Tun.Write(p)
+	}
+	n, err := d.Tun.Write(append(d.header, p...))
+	return max(0, n-len(d.header)), err
 }
 
 type packetStack struct {
@@ -65,8 +88,8 @@ func newPacketStack(ctx context.Context, cancel context.CancelFunc, device io.Re
 	ip.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
 	forward := tcp.NewForwarder(ip, 0, 128, func(r *tcp.ForwarderRequest) {
 		id := r.ID()
-		dst := metadata.SocksaddrFromNet(&net.TCPAddr{IP: net.IP(id.LocalAddress.AsSlice()), Port: int(id.LocalPort)})
-		if !handler.routed(dst.Addr) || ctx.Err() != nil {
+		dst := netip.AddrPortFrom(netip.AddrFrom4(id.LocalAddress.As4()), id.LocalPort)
+		if !handler.routed(dst.Addr()) || ctx.Err() != nil {
 			r.Complete(true)
 			return
 		}
@@ -77,7 +100,7 @@ func newPacketStack(ctx context.Context, cancel context.CancelFunc, device io.Re
 			return
 		}
 		conn := gonet.NewTCPConn(queue, endpoint)
-		go func() { _ = handler.NewConnection(ctx, conn, metadata.Metadata{Destination: dst}) }()
+		go handler.NewConnection(ctx, conn, dst)
 	})
 	ip.SetTransportProtocolHandler(tcp.ProtocolNumber, forward.HandlePacket)
 	result := &packetStack{link: link, ip: ip}

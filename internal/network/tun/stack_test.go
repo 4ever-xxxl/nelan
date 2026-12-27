@@ -1,10 +1,12 @@
 package tun
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,7 +18,7 @@ import (
 	"github.com/metacubex/gvisor/pkg/tcpip/network/ipv4"
 	"github.com/metacubex/gvisor/pkg/tcpip/stack"
 	"github.com/metacubex/gvisor/pkg/tcpip/transport/tcp"
-	singtun "github.com/mythologyli/sing-tun"
+	singtun "github.com/sagernet/sing-tun"
 )
 
 type callbackDevice struct{ singtun.Tun }
@@ -34,9 +36,40 @@ func (callbackDevice) ReadFunc(copyPacket func([]byte)) error {
 
 func TestPacketDeviceCopiesInsideReadCallback(t *testing.T) {
 	var buf [32]byte
-	n, err := (packetDevice{Tun: callbackDevice{}}).Read(buf[:])
+	n, err := newPacketDevice(callbackDevice{}).Read(buf[:])
 	if err != nil || string(buf[:n]) != "packet" {
 		t.Fatalf("packet was not copied within the protected read: %q, %v", buf[:n], err)
+	}
+}
+
+type rawDevice struct {
+	singtun.Tun
+	frame bytes.Buffer
+}
+
+func (d *rawDevice) Read(p []byte) (int, error)  { return d.frame.Read(p) }
+func (d *rawDevice) Write(p []byte) (int, error) { return d.frame.Write(p) }
+
+func TestPacketDeviceIPv4Framing(t *testing.T) {
+	// Exercise both wire formats on every host. utun carries the address family
+	// in network byte order, while Wintun carries just the IP packet.
+	utunHeader := []byte{0, 0, 0, 2}
+	if d := newPacketDevice(nil); len(d.header) != singtun.PacketOffset || (singtun.PacketOffset != 0 && !bytes.Equal(d.header, utunHeader)) {
+		t.Fatalf("unexpected platform header %x", d.header)
+	}
+	for _, prefix := range [][]byte{nil, utunHeader} {
+		raw := new(rawDevice)
+		device := packetDevice{Tun: raw, header: prefix}
+		packet := []byte{0x45, 0, 0, 20}
+		n, err := device.Write(packet)
+		if err != nil || n != len(packet) || !bytes.Equal(raw.frame.Bytes(), slices.Concat(prefix, packet)) {
+			t.Fatalf("write with header %x: n=%d frame=%x err=%v", prefix, n, raw.frame.Bytes(), err)
+		}
+		var buf [32]byte
+		n, err = device.Read(buf[:])
+		if err != nil || !bytes.Equal(buf[:n], packet) {
+			t.Fatalf("read with header %x: payload=%x err=%v", prefix, buf[:n], err)
+		}
 	}
 }
 

@@ -25,6 +25,13 @@ import (
 	"nelan/internal/vpn"
 )
 
+// systemSecrets keeps MyGo's default access policy for unattended logins.
+type systemSecrets struct{ mygo.SecretsModule }
+
+func (s systemSecrets) Set(key string, value []byte) error {
+	return s.SecretsModule.Set(key, value)
+}
+
 // Run starts the TUN helper or the desktop application.
 func Run() {
 	if runTUNHelper() {
@@ -83,7 +90,7 @@ func runMain() bool {
 		logger.Print(problem)
 	}
 
-	secrets := store.NewSecretStore(mygo.Secrets, filepath.Join(appDir, "secrets"))
+	secrets := store.NewSecretStore(systemSecrets{mygo.Secrets}, filepath.Join(appDir, "secrets"))
 	service, err := app.Open(filepath.Join(appDir, "config.json"), secrets, nil)
 	if err != nil {
 		logger.Fatal(err)
